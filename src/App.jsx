@@ -12,6 +12,9 @@ import { initZoho, checkUserPackageStatus, fetchPackages, fetchPackageById,
   updateTaxSubFormFileName,
   deleteAndRenameTaxSubRecord,
   fetchNotificationTopics,
+  fetchServices,
+  fetchSubServices,
+  fetchDocumentInstructions,
 } from "./Zohoapi";
 
 const LOGO_URL = "https://creatorapp.zohopublic.eu/file/luke_buckleyrose/buckley-rose/All_Organization_Details/224735000000021039/Image/image-download/fjpZdubfyU9fjAXCBvz7Xn2Hx8PUpNsQhbXFxdKtCme3nGbM0u5TkKaBPWR8VjqnAK9ykfeZsbjSxZt3wR5fGWuCUr3xy7Pkj6dp?filepath=/1774928378801734_BUK_MONEY_LOGO_-_white_circle.png";
@@ -244,38 +247,24 @@ const PKG_SUBTITLES = {
   "LTD Core Package":   "If you are a limited company director",
 };
 
-const PROTECT_CATS = [
-  { id:"income",   title:"Protect Your Income",   products:[
-    { id:"ip",  zt:"Income Protection Cover",                  label:"Income Protection Cover",           tip:"Pays you a monthly income if you can't work due to illness or injury." },
-    { id:"as",  zt:"Accident & sickness cover",                label:"Accident & Sickness Cover",          tip:"Short-term cover that pays out if you're off work due to an accident or illness." },
-  ]},
-  { id:"family",   title:"Protect Your Family",   products:[
-    { id:"lc",  zt:"Life cover",                               label:"Life Cover",                         tip:"Pays a lump sum to your family if you pass away." },
-    { id:"ci",  zt:"Critical illness cover",                   label:"Critical Illness Cover",              tip:"Pays a lump sum if you're diagnosed with a serious illness like cancer or heart attack." },
-    { id:"fib", zt:"Family income benefit cover",              label:"Family Income Benefit Cover",         tip:"Pays your family a regular monthly income if you pass away." },
-  ]},
-  { id:"mortgage", title:"Protect Your Mortgage", products:[
-    { id:"ml",  zt:"Mortgage Life cover",                      label:"Mortgage Life Cover",                tip:"Pays off your mortgage if you pass away." },
-    { id:"mci", zt:"Mortgage critical illness cover",          label:"Mortgage Critical Illness Cover",    tip:"Pays off your mortgage if you're diagnosed with a serious illness." },
-  ]},
-  { id:"home",     title:"Protect Your Home",     products:[
-    { id:"bc",  zt:"Buildings & Contents insurance",           label:"Buildings & Contents Insurance",     tip:"Covers your home and belongings against damage, theft, or loss." },
-  ]},
-  { id:"estate",   title:"Protect Your Estate",   products:[
-    { id:"wt",  zt:"Will & Testament",                         label:"Will & Testament",                   tip:"Sets out who gets what when you pass away." },
-    { id:"pah", zt:"Power of Attorney (Health & Welfare)",     label:"Power of Attorney", sublabel:"(Health & Welfare)",          tip:"Lets someone you trust make health decisions if you can't." },
-    { id:"pap", zt:"Power of attorney (Property & Financial)", label:"Power of Attorney", sublabel:"(Property & Financial)",      tip:"Lets someone manage your money and finances if you can't." },
-    { id:"tr",  zt:"Trusts",                                   label:"Trusts",                             tip:"Helps control how your money is passed on and can reduce tax." },
-  ]},
-];
-const PROTECT_TOTAL = 12;
+/* Products ticked "Show As Tile" in Zoho go straight on the main page; the rest stay inside their Sub Service tile */
+function directProducts(cats) {
+  // Direct cards carry their Sub Service record's Description (tiles show it on the tile instead)
+  return cats.reduce(function(all, k) {
+    return all.concat(k.products.filter(function(p) { return p.direct; }).map(function(p) { return Object.assign({ description: k.description }, p); }));
+  }, []);
+}
+function tileCats(cats) {
+  // A Sub Service with no Sub Service Line rows still gets a tile; one whose products are all direct does not
+  return cats
+    .map(function(k) { return Object.assign({}, k, { products: k.products.filter(function(p) { return !p.direct; }), empty: !k.products.length }); })
+    .filter(function(k) { return k.products.length || k.empty; });
+}
+function tileSubtitle(k) {
+  if (k.description) return k.description;
+  return k.products.length ? k.products.length + " product" + (k.products.length !== 1 ? "s" : "") : "Message us to find out more";
+}
 
-const MAKER_PRODS = [
-  { id:"pension", zt:"Pension",                     label:"Pension",                   tip:"A long-term savings plan to give you an income when you retire." },
-  { id:"savings", zt:"Savings & Investment",         label:"Savings Investment",         tip:"A low-risk way to grow your money over time, often with easier access." },
-  { id:"stocks",  zt:"Stocks & Shares Investment",   label:"Stocks & Shares Investment", tip:"Invest your money in the market for higher growth over the long term." },
-];
-const MAKER_TOTAL = 3;
 const TAX_TOTAL = 5;
 
 const PREFIXES = ["Mr","Mrs","Ms","Miss","Dr","Prof","Rev","Sir"];
@@ -1486,26 +1475,22 @@ function _openInfoModal() {
 
 function InfoModal() {
   var _s = useState(false); var show = _s[0]; var setShow = _s[1];
+  // Content comes from the Zoho "Documents Instruction" form — null while loading
+  var _sc = useState(null); var sections = _sc[0]; var setSections = _sc[1];
 
   useEffect(function() {
-    _openInfoModalRef.current = function() { setShow(true); };
+    _openInfoModalRef.current = function() {
+      setShow(true);
+      fetchDocumentInstructions().then(setSections);
+    };
     return function() { _openInfoModalRef.current = null; };
   }, []);
 
-  var docs = [
-    "Photo ID (passport / driving licence)",
-    "CIS Statements / Wage Slips (subcontractors)",
-    "Invoices",
-    "Bank Statements (unless we linked bank to Xero)",
-    "Receipts (tools & equipment)",
-    "Receipts (work clothing / PPE)",
-    "Receipts (Fuel / Tell us your Mileage)",
-    "Phone / Internet Bills (work use)",
-    "Insurance Docs (public liability etc)",
-    "Payslips (if you receive other PAYE income)",
-  ];
-
   if (!show) return null;
+
+  // One record → its Heading is the popup title; several → each Heading is shown above its own list
+  var single = sections && sections.length === 1;
+  var title = (single && sections[0].heading) || "Required Documents";
 
   return (
     <div onClick={function() { setShow(false); }}
@@ -1521,19 +1506,28 @@ function InfoModal() {
                 <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/>
               </svg>
             </div>
-            <span style={{ fontSize: 12, fontWeight: 800, color: "#e2f208", letterSpacing: .8, textTransform: "uppercase" }}>Required Documents</span>
+            <span style={{ fontSize: 12, fontWeight: 800, color: "#e2f208", letterSpacing: .8, textTransform: "uppercase" }}>{title}</span>
           </div>
           <button onClick={function() { setShow(false); }}
             style={{ background: "rgba(255,255,255,.1)", border: "none", borderRadius: 8, color: "#fff", width: 30, height: 30, cursor: "pointer", fontSize: 18, display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 700, fontFamily: "'DM Sans',sans-serif" }}>×</button>
         </div>
 
         {/* Doc list */}
-        <div style={{ padding: "16px 18px 8px" }}>
-          {docs.map(function(d, i) {
+        <div style={{ padding: "16px 18px 8px", maxHeight: "60vh", overflowY: "auto" }}>
+          {sections === null && <div style={{ textAlign: "center", padding: "18px 0" }}><div className="sa" style={{ width: 28, height: 28, borderRadius: "50%", border: "3px solid rgba(255,255,255,.15)", borderTopColor: "#e2f208", margin: "0 auto", display: "block" }} /></div>}
+          {sections && sections.length === 0 && <div style={{ fontSize: 13, color: "rgba(255,255,255,.6)", padding: "8px 0 14px" }}>No document list available yet. Please message us if you're unsure what to upload.</div>}
+          {sections && sections.map(function(s) {
             return (
-              <div key={i} style={{ display: "flex", alignItems: "flex-start", gap: 10, marginBottom: 11 }}>
-                <div style={{ width: 7, height: 7, borderRadius: "50%", background: "#cd2b32", flexShrink: 0, marginTop: 5 }} />
-                <span style={{ fontSize: 13, color: "rgba(255,255,255,.85)", lineHeight: 1.55, fontWeight: 500 }}>{d}</span>
+              <div key={s.id}>
+                {!single && s.heading && <div style={{ fontSize: 12, fontWeight: 800, color: "#e2f208", letterSpacing: .6, textTransform: "uppercase", margin: "4px 0 10px" }}>{s.heading}</div>}
+                {s.items.map(function(d, i) {
+                  return (
+                    <div key={i} style={{ display: "flex", alignItems: "flex-start", gap: 10, marginBottom: 11 }}>
+                      <div style={{ width: 7, height: 7, borderRadius: "50%", background: "#cd2b32", flexShrink: 0, marginTop: 5 }} />
+                      <span style={{ fontSize: 13, color: "rgba(255,255,255,.85)", lineHeight: 1.55, fontWeight: 500 }}>{d}</span>
+                    </div>
+                  );
+                })}
               </div>
             );
           })}
@@ -2351,20 +2345,23 @@ function TaxCompleted({ contactRecordId, onBack }) {
 }
 
 /* ══ PROTECT SECTION ══ */
-function ProtectSection({ contactRecordId, onBack }) {
+/* Enquiry state + product card, shared by the Wills & Trusts and Mortgages pages.
+   kind "protect" → Protect_Services_Request (Wills & Trusts); kind "maker" → Money_Maker_Requests (Mortgages) */
+function useProtectEnquiry(contactRecordId, kind) {
+  var isMaker = kind === "maker";
   var _r = useState([]); var reqs = _r[0]; var setReqs = _r[1];
   var _l = useState(true); var loading = _l[0]; var setLoading = _l[1];
   var _sb = useState(null); var sub = _sb[0]; var setSub = _sb[1];
-  var _ct = useState(null); var cat = _ct[0]; var setCat = _ct[1];
 
   useEffect(function() {
     if (!contactRecordId) { setLoading(false); return; }
-    fetchProtectRequests(contactRecordId).then(function(r) {
+    (isMaker ? fetchMakerRequests : fetchProtectRequests)(contactRecordId).then(function(r) {
       setReqs(r); setLoading(false);
     });
   }, [contactRecordId]);
 
-  function getReq(zt) { return reqs.find(function(r) { return S(r.protectType).toLowerCase().trim() === zt.toLowerCase().trim(); }) || null; }
+  function reqType(r) { return isMaker ? r.makerType : r.protectType; }
+  function getReq(zt) { return reqs.find(function(r) { return S(reqType(r)).toLowerCase().trim() === zt.toLowerCase().trim(); }) || null; }
 
   function parseZohoTime(v) {
     if (!v) return null;
@@ -2379,7 +2376,7 @@ function ProtectSection({ contactRecordId, onBack }) {
     if (t !== null) return (Date.now() - t) < 24 * 60 * 60 * 1000;
     return true;
   }
-  function getPendingKey(zt) { return "protect_pend_" + contactRecordId + "_" + zt.replace(/\s/g,"_"); }
+  function getPendingKey(zt) { return (isMaker ? "maker_pend_" : "protect_pend_") + contactRecordId + "_" + zt.replace(/\s/g,"_"); }
   function isLockedPending(zt) {
     try { var v = localStorage.getItem(getPendingKey(zt)); if (!v) return false; return (Date.now() - parseInt(v, 10)) < 24 * 60 * 60 * 1000; } catch (_e) { return false; }
   }
@@ -2404,26 +2401,19 @@ function ProtectSection({ contactRecordId, onBack }) {
     var ok = await sw({ title: "Enquire: " + prod.label, html: "Submit an enquiry for <strong>" + prod.label + (prod.sublabel ? " " + prod.sublabel : "") + "</strong>? Our team will contact you to discuss your options.", icon: "question", showCancelButton: true, confirmButtonText: "Yes, Enquire", cancelButtonText: "Cancel" });
     if (!ok || !ok.isConfirmed) return;
     setSub(prod.id);
-    var res = await createProtectRequest(contactRecordId, prod.zt);
+    var res = await (isMaker ? createMakerRequest : createProtectRequest)(contactRecordId, prod.zt);
     if (res.success) {
       var today = new Date();
       var mon = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"][today.getMonth()];
       var td = String(today.getDate()).padStart(2, "0") + "-" + mon + "-" + today.getFullYear();
       setLocalPending(prod.zt);
-      setReqs(function(p) { return p.concat([{ id: res.id, protectType: prod.zt, status: "Pending", requestDate: td, addedTime: Date.now(), raw: {} }]); });
+      setReqs(function(p) { return p.concat([{ id: res.id, protectType: prod.zt, makerType: prod.zt, status: "Pending", requestDate: td, addedTime: Date.now(), raw: {} }]); });
       await sw({ title: "Enquiry Sent! 🛡️", html: "Your <strong>" + prod.label + "</strong> enquiry has been submitted. Our team will get back to you shortly.", icon: "success" });
     } else { sw({ title: "Failed", html: res.message, icon: "error" }); }
     setSub(null);
   }
 
-  if (cat !== null) {
-    var c = PROTECT_CATS[cat];
-    return (
-      <div className="fu">
-        <button className="bck" onClick={function() { setCat(null); }}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round"><path d="M19 12H5M12 5l-7 7 7 7"/></svg> BUK Money Protect</button>
-        <h3 style={{ fontSize: 19, fontWeight: 800, color: "#092727", marginBottom: 5 }}>{c.title}</h3>
-        <p style={{ color: "var(--G4)", fontSize: 13, marginBottom: 18, lineHeight: 1.6 }}>Enquire below — our team will be in touch to discuss your options.</p>
-        {c.products.map(function(prod) {
+  function renderProd(prod, idx) {
           var req = getReq(prod.zt);
           var s = S(req && req.status).toLowerCase();
           var isPend = isLockedPending(prod.zt) || ((s === "pending" || s.includes("progress")) && isWithin24h(req));
@@ -2435,14 +2425,15 @@ function ProtectSection({ contactRecordId, onBack }) {
                 borderLeft: "3px solid " + (isPend ? "#e2f208" : "#cd2b32"),
                 borderRadius: "var(--R16)", padding: "16px 18px", marginBottom: 10,
                 boxShadow: "0 4px 16px rgba(9,39,39,.22)",
-                animationDelay: (c.products.indexOf(prod) * 0.06) + "s",
+                animationDelay: (idx * 0.06) + "s",
               }}>
               <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: isPend ? 10 : 0 }}>
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div style={{ fontWeight: 700, color: "#fff", fontSize: 14, marginBottom: (req) ? 4 : 0, display: "flex", alignItems: "center", gap: 6 }}>
                     <span>{prod.label}{prod.sublabel && <span style={{ fontSize: 12, fontWeight: 600, color: "rgba(255,255,255,.55)", marginLeft: 4 }}>{prod.sublabel}</span>}</span>
-                    <TipIcon tip={prod.tip} />
+                    {prod.tip && <TipIcon tip={prod.tip} />}
                   </div>
+                  {prod.description && <div style={{ fontSize: 12, color: "rgba(255,255,255,.5)", marginTop: 3 }}>{prod.description}</div>}
                   {/* FIX 2: Show enquiry date when pending */}
                   {isPend && req && req.requestDate && <div style={{ fontSize: 11, color: "rgba(255,255,255,.45)", marginTop: 3 }}>Enquiry: {req.requestDate}</div>}
                 </div>
@@ -2462,7 +2453,37 @@ function ProtectSection({ contactRecordId, onBack }) {
               )}
             </div>
           );
-        })}
+  }
+
+  return { loading: loading, getReq: getReq, isLockedPending: isLockedPending, isWithin24h: isWithin24h, renderProd: renderProd };
+}
+
+function ProtectSection({ contactRecordId, onBack, cats, initialCat, backLabel, kind }) {
+  // Without a `cats` prop (Wills & Trusts), categories and heading come from Zoho (Sub Service + Services forms)
+  var dynamic = !cats;
+  var _dc = useState(null); var dynCats = _dc[0]; var setDynCats = _dc[1];
+  var _sv = useState(null); var svc = _sv[0]; var setSvc = _sv[1];
+  var CATS = cats || (dynCats ? tileCats(dynCats) : []);
+  var direct = dynamic && dynCats ? directProducts(dynCats) : [];
+
+  useEffect(function() {
+    if (!dynamic) return;
+    fetchServices().then(function(s) { setSvc((s && s.protect) || null); }).catch(function() {});
+  }, []);
+  var pe = useProtectEnquiry(contactRecordId, kind || "protect");
+  var loading = pe.loading, getReq = pe.getReq, isLockedPending = pe.isLockedPending, isWithin24h = pe.isWithin24h, renderProd = pe.renderProd;
+
+  useEffect(function() {
+    if (!dynamic) return;
+    fetchSubServices("protect").then(function(c) { setDynCats(c); });
+  }, []);
+  var _ct = useState(initialCat != null ? initialCat : null); var cat = _ct[0]; var setCat = _ct[1];
+
+  // When opened straight into a category (from another section), back returns to that section
+  function closeCat() { if (initialCat != null) onBack(); else setCat(null); }
+
+
+  var talkBox = (
         <div style={{ marginTop: 14, background: "var(--G1)", borderRadius: "var(--R12)", padding: "12px 14px", display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", border: "1px solid var(--G2)" }}>
           <div style={{ flex: 1, minWidth: 0 }}>
             <div style={{ fontWeight: 700, color: "var(--G8)", fontSize: 13, marginBottom: 1 }}>Prefer to talk?</div>
@@ -2473,7 +2494,18 @@ function ProtectSection({ contactRecordId, onBack }) {
             Message Us
           </button>
         </div>
-        <button className="bck" onClick={function() { setCat(null); }} style={{ marginTop: 18 }}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round"><path d="M19 12H5M12 5l-7 7 7 7"/></svg> BUK Money Protect</button>
+  );
+
+  if (cat !== null && CATS[cat]) {
+    var c = CATS[cat];
+    return (
+      <div className="fu">
+        <button className="bck" onClick={closeCat}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round"><path d="M19 12H5M12 5l-7 7 7 7"/></svg> {backLabel || (svc && svc.name) || "BUK Money Wills & Trusts"}</button>
+        <h3 style={{ fontSize: 19, fontWeight: 800, color: "#092727", marginBottom: 5 }}>{c.title}</h3>
+        <p style={{ color: "var(--G4)", fontSize: 13, marginBottom: 18, lineHeight: 1.6 }}>{c.description || "Enquire below — our team will be in touch to discuss your options."}</p>
+        {c.products.map(renderProd)}
+        {talkBox}
+        <button className="bck" onClick={closeCat} style={{ marginTop: 18 }}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round"><path d="M19 12H5M12 5l-7 7 7 7"/></svg> {backLabel || (svc && svc.name) || "BUK Money Wills & Trusts"}</button>
       </div>
     );
   }
@@ -2487,13 +2519,16 @@ function ProtectSection({ contactRecordId, onBack }) {
             <div style={{ width: 38, height: 38, borderRadius: 11, background: "linear-gradient(135deg,#e8f0f0,#c8dede)", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0, color: "#092727" }}>
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>
             </div>
-            <h3 style={{ fontSize: 20, fontWeight: 800, color: "#092727", margin: 0 }}>BUK Money Protect</h3>
+            <h3 style={{ fontSize: 20, fontWeight: 800, color: "#092727", margin: 0 }}>{(svc && svc.name) || "BUK Money Wills & Trusts"}</h3>
           </div>
-          <p style={{ color: "var(--G4)", fontSize: 13 }}>Get the right level of cover for you and your family.</p>
+          <p style={{ color: "var(--G4)", fontSize: 13 }}>{(svc && svc.description) || "Plan ahead and protect what matters"}</p>
         </div>
         {loading ? <div className="sa" style={{ width: 28, height: 28, borderRadius: "50%", border: "3px solid var(--G1)", borderTopColor: "#092727", display: "block" }} /> : null}
       </div>
-      {PROTECT_CATS.map(function(c, i) {
+      {dynamic && dynCats === null && <div style={{ textAlign: "center", padding: "36px 0" }}><div className="sa" style={{ width: 34, height: 34, borderRadius: "50%", border: "3px solid var(--G1)", borderTopColor: "#092727", margin: "0 auto", display: "block" }} /></div>}
+      {dynamic && dynCats && direct.length === 0 && CATS.length === 0 && <p style={{ color: "var(--G4)", fontSize: 13, textAlign: "center", padding: "24px 0" }}>No services available yet. Please message us to discuss your options.</p>}
+      {direct.map(renderProd)}
+      {CATS.map(function(c, i) {
         var cPend = c.products.filter(function(p) { var rr = getReq(p.zt); return isLockedPending(p.zt) || (rr && S(rr.status).toLowerCase() === "pending" && isWithin24h(rr)); }).length;
         return (
           <div key={c.id} onClick={function() { setCat(i); }} className="fu"
@@ -2502,7 +2537,7 @@ function ProtectSection({ contactRecordId, onBack }) {
             onMouseOut={function(e){e.currentTarget.style.transform="";e.currentTarget.style.boxShadow="0 4px 16px rgba(9,39,39,.22)";}}>
             <div style={{ flex:1,minWidth:0 }}>
               <div style={{ fontWeight:700,color:"#fff",fontSize:14,marginBottom:3 }}>{c.title}</div>
-              <div style={{ fontSize:11,color:"rgba(255,255,255,.5)",marginBottom:6 }}>{c.products.length} product{c.products.length!==1?"s":""}</div>
+              <div style={{ fontSize:11,color:"rgba(255,255,255,.5)",marginBottom:6 }}>{tileSubtitle(c)}</div>
               <div style={{ display:"flex",gap:5,flexWrap:"wrap" }}>
                 {cPend>0&&<span style={{ display:"inline-flex",alignItems:"center",padding:"2px 9px",borderRadius:99,fontSize:11,fontWeight:700,background:"rgba(226,242,8,.12)",color:"#e2f208",border:"1px solid rgba(226,242,8,.3)" }}>{cPend} pending</span>}
                 {cPend===0&&!loading&&<span style={{ display:"inline-flex",alignItems:"center",padding:"2px 9px",borderRadius:99,fontSize:11,fontWeight:700,background:"rgba(255,255,255,.08)",color:"rgba(255,255,255,.55)" }}>Tap to enquire</span>}
@@ -2518,76 +2553,23 @@ function ProtectSection({ contactRecordId, onBack }) {
   );
 }
 
-/* ══ MAKER SECTION — FIX 2: Show enquiry date when pending ══ */
+/* ══ MORTGAGES SECTION (opened from the BUK Money Maker card) — all content comes from Zoho ══ */
 function MakerSection({ contactRecordId, onBack }) {
-  var _r = useState([]); var reqs = _r[0]; var setReqs = _r[1];
-  var _l = useState(true); var loading = _l[0]; var setLoading = _l[1];
-  var _sb = useState(null); var sub = _sb[0]; var setSub = _sb[1];
+  var _pc = useState(null); var pcat = _pc[0]; var setPcat = _pc[1];
+  var _dc = useState(null); var dynCats = _dc[0]; var setDynCats = _dc[1];
+  var _sv = useState(null); var svc = _sv[0]; var setSvc = _sv[1];
+  // Zoho Sub Service records linked to this service: ticked "Show As Tile" products go on this page, the rest in tiles
+  var tiles = dynCats ? tileCats(dynCats) : [];
+  var direct = dynCats ? directProducts(dynCats) : [];
+  var pe = useProtectEnquiry(contactRecordId, "maker");
 
   useEffect(function() {
-    if (!contactRecordId) { setLoading(false); return; }
-    fetchMakerRequests(contactRecordId).then(function(r) {
-      setReqs(r); setLoading(false);
-    });
-  }, [contactRecordId]);
+    fetchServices().then(function(s) { setSvc((s && s.maker) || null); }).catch(function() {});
+    fetchSubServices("maker").then(function(c) { setDynCats(c); });
+  }, []);
 
-  function getReq(zt) { return reqs.find(function(r) { return S(r.makerType).toLowerCase().trim() === zt.toLowerCase().trim(); }) || null; }
-
-  function parseMakerTime(v) {
-    if (!v) return null;
-    var n = Number(v);
-    if (!isNaN(n) && n > 1000000000000) return n;
-    if (!isNaN(n) && n > 1000000000)    return n * 1000;
-    var d = new Date(v); return isNaN(d.getTime()) ? null : d.getTime();
-  }
-  function isMakerWithin24h(req) {
-    if (!req) return false;
-    var t = parseMakerTime(req.addedTime);
-    if (t !== null) return (Date.now() - t) < 24 * 60 * 60 * 1000;
-    return true;
-  }
-  function getMakerKey(zt) { return "maker_pend_" + contactRecordId + "_" + zt.replace(/\s/g, "_"); }
-  function isMakerLocked(zt) {
-    try { var v = localStorage.getItem(getMakerKey(zt)); if (!v) return false; return (Date.now() - parseInt(v, 10)) < 24 * 60 * 60 * 1000; } catch (_e) { return false; }
-  }
-  function setMakerLock(zt) { try { localStorage.setItem(getMakerKey(zt), String(Date.now())); } catch (_e) {} }
-
-  function btnLabel(prod) {
-    if (prod.id === "pension")  return "Enquire";
-    if (prod.id === "savings")  return "Enquire";
-    if (prod.id === "stocks")   return "Enquire";
-    return "Enquire About " + prod.label.replace(" Investment", "").replace(" & Shares", "");
-  }
-
-  async function enquire(prod) {
-    if (sub) return;
-    var existingReq = getReq(prod.zt);
-    var locked = isMakerLocked(prod.zt);
-    if (existingReq && isMakerWithin24h(existingReq)) {
-      await sw({ title: "Enquiry Already Sent",
-        html: "You have already requested <strong>" + prod.label + "</strong>.<br><br>" +
-          "<span style='color:var(--G4);font-size:13px'>Our team will get back to you shortly. You can send another request after 24 hours.</span>",
-        icon: "info", confirmButtonText: "OK" }); return;
-    }
-    if (locked) {
-      await sw({ title: "Enquiry Already Sent",
-        html: "Your enquiry for <strong>" + prod.label + "</strong> was just submitted.<br><br>" +
-          "<span style='color:var(--G4);font-size:13px'>Our team will get back to you shortly. You can send another request after 24 hours.</span>",
-        icon: "info", confirmButtonText: "OK" }); return;
-    }
-    var ok = await sw({ title: "Enquire: " + prod.label, html: "Submit an enquiry for <strong>" + prod.label + "</strong>? Our team will be in touch shortly.", icon: "question", showCancelButton: true, confirmButtonText: "Yes, Enquire", cancelButtonText: "Cancel" });
-    if (!ok || !ok.isConfirmed) return;
-    setSub(prod.id);
-    var r = await createMakerRequest(contactRecordId, prod.zt);
-    if (r.success) {
-      var today = new Date();
-      var mon = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"][today.getMonth()];
-      var td = String(today.getDate()).padStart(2, "0") + "-" + mon + "-" + today.getFullYear();
-      setMakerLock(prod.zt);
-      setReqs(function(p) { return p.concat([{ id: r.id, makerType: prod.zt, status: "Pending", requestDate: td, addedTime: Date.now(), raw: {} }]); });
-      await sw({ title: "Enquiry Sent! 💰", html: "Your <strong>" + prod.label + "</strong> enquiry has been sent. Our team will be in touch shortly.", icon: "success" });
-    } else { sw({ title: "Failed", html: r.message, icon: "error" }); }
-    setSub(null);
+  if (pcat !== null) {
+    return <ProtectSection contactRecordId={contactRecordId} cats={tiles} kind="maker" initialCat={pcat} backLabel={(svc && svc.name) || "BUK Money Mortgages"} onBack={function() { setPcat(null); }} />;
   }
 
   return (
@@ -2597,62 +2579,32 @@ function MakerSection({ contactRecordId, onBack }) {
         <div>
           <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 4 }}>
             <div style={{ width: 38, height: 38, borderRadius: 11, background: "linear-gradient(135deg,#092727,#0d3535)", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0, color: "#e2f208" }}>
-              <span style={{ fontFamily: "'DM Serif Display',serif", fontSize: 22, fontWeight: 700, color: "#e2f208", lineHeight: 1, userSelect: "none" }}>£</span>
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M10 21v-6h4v6"/></svg>
             </div>
-            <h3 style={{ fontSize: 20, fontWeight: 800, color: "#092727", margin: 0 }}>BUK Money Maker</h3>
+            <h3 style={{ fontSize: 20, fontWeight: 800, color: "#092727", margin: 0 }}>{(svc && svc.name) || "BUK Money Mortgages"}</h3>
           </div>
-          <p style={{ color: "var(--G4)", fontSize: 13 }}>Set up your pension &amp; investments.</p>
+          <p style={{ color: "var(--G4)", fontSize: 13 }}>{(svc && svc.description) || "Mortgage & protection advice, you can trust"}</p>
         </div>
-        {loading ? <div className="sa" style={{ width: 28, height: 28, borderRadius: "50%", border: "3px solid var(--G1)", borderTopColor: "#092727", display: "block" }} /> : null}
+        {pe.loading ? <div className="sa" style={{ width: 28, height: 28, borderRadius: "50%", border: "3px solid var(--G1)", borderTopColor: "#092727", display: "block" }} /> : null}
       </div>
-      {loading
-        ? <div style={{ textAlign: "center", padding: "36px 0" }}><div className="sa" style={{ width: 34, height: 34, borderRadius: "50%", border: "3px solid var(--G1)", borderTopColor: "#092727", margin: "0 auto", display: "block" }} /></div>
-        : MAKER_PRODS.map(function(prod) {
-            var req = getReq(prod.zt);
-            var s2 = req ? S(req.status).toLowerCase() : "";
-            var isPend = isMakerLocked(prod.zt) || (req && (s2 === "pending" || s2.includes("progress")) && isMakerWithin24h(req));
-            return (
-              <div key={prod.id} className="fu"
-                style={{
-                  background: "linear-gradient(135deg,#092727 0%,#0d3535 100%)",
-                  border: "1px solid " + (isPend ? "rgba(226,242,8,.2)" : "rgba(226,242,8,.15)"),
-                  borderLeft: "3px solid #e2f208",
-                  borderRadius: "var(--R16)", padding: "18px", marginBottom: 10,
-                  boxShadow: "0 4px 16px rgba(9,39,39,.22)",
-                  animationDelay: (MAKER_PRODS.indexOf(prod) * 0.08) + "s",
-                }}>
-                <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: isPend ? 10 : 0 }}>
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ fontWeight: 800, color: "#fff", fontSize: 14, marginBottom: 3, display: "flex", alignItems: "center", gap: 6 }}>
-                      <span>{prod.label}</span>
-                      <TipIcon tip={prod.tip} />
-                    </div>
-                    {/* FIX 2: Show enquiry date when pending (same as Protect) */}
-                    {isPend
-                      ? <>
-                          {req && req.requestDate && <div style={{ fontSize: 11, color: "rgba(255,255,255,.45)", marginTop: 4 }}>Enquiry: {req.requestDate}</div>}
-                        </>
-                      : <span style={{ fontSize: 12, color: "rgba(255,255,255,.5)" }}>Enquire to get started</span>
-                    }
-                  </div>
-                  {!isPend && (
-                    <button disabled={sub === prod.id} onClick={function() { enquire(prod); }}
-                      style={{ background:"#cd2b32",color:"#fff",border:"none",borderRadius:"var(--R8)",padding:"8px 16px",fontSize:12,fontWeight:700,cursor:sub===prod.id?"not-allowed":"pointer",display:"inline-flex",alignItems:"center",gap:5,flexShrink:0,boxShadow:"0 2px 8px rgba(205,43,50,.35)",transition:"all .2s",minHeight:36,fontFamily:"'DM Sans',sans-serif" }}>
-                      {sub === prod.id ? <span className="sa" style={{ width:13,height:13,border:"2px solid rgba(255,255,255,.4)",borderTopColor:"#fff",borderRadius:"50%",display:"inline-block" }} /> : btnLabel(prod)}
-                    </button>
-                  )}
-                  {isPend && <span style={{ display:"inline-flex",alignItems:"center",padding:"3px 10px",borderRadius:99,fontSize:11,fontWeight:700,background:"rgba(226,242,8,.12)",color:"#e2f208",border:"1px solid rgba(226,242,8,.3)",flexShrink:0 }}>Pending</span>}
-                </div>
-                {isPend && (
-                  <div style={{ background: "rgba(226,242,8,.08)", borderRadius: "var(--R8)", padding: "8px 12px", marginTop: 8, fontSize: 12, color: "rgba(255,255,255,.65)", border: "1px solid rgba(226,242,8,.15)", display: "flex", gap: 6, alignItems: "center" }}>
-                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#e2f208" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
-                    <span>Our team will get back to you shortly. You can send another request after 24 hours.</span>
-                  </div>
-                )}
-              </div>
-            );
-          })
-      }
+      {dynCats === null && <div style={{ textAlign: "center", padding: "36px 0" }}><div className="sa" style={{ width: 34, height: 34, borderRadius: "50%", border: "3px solid var(--G1)", borderTopColor: "#092727", margin: "0 auto", display: "block" }} /></div>}
+      {dynCats && direct.length === 0 && tiles.length === 0 && <p style={{ color: "var(--G4)", fontSize: 13, textAlign: "center", padding: "24px 0" }}>No services available yet. Please message us to discuss your options.</p>}
+      {direct.map(pe.renderProd)}
+      {tiles.map(function(c, i) {
+        return (
+          <div key={c.id} onClick={function() { setPcat(i); }} className="fu"
+            style={{ background:"linear-gradient(135deg,#092727 0%,#0d3535 100%)",borderRadius:"var(--R16)",border:"1px solid rgba(226,242,8,.18)",boxShadow:"0 4px 16px rgba(9,39,39,.22)",padding:"15px 16px",display:"flex",alignItems:"center",gap:14,cursor:"pointer",marginBottom:10,transition:"transform .22s cubic-bezier(.22,1,.36,1),box-shadow .22s",position:"relative",overflow:"hidden",animationDelay:(i*0.06)+"s",borderLeft:"3px solid #e2f208" }}
+            onMouseOver={function(e){e.currentTarget.style.transform="translateY(-2px)";e.currentTarget.style.boxShadow="0 8px 24px rgba(9,39,39,.32)";}}
+            onMouseOut={function(e){e.currentTarget.style.transform="";e.currentTarget.style.boxShadow="0 4px 16px rgba(9,39,39,.22)";}}>
+            <div style={{ flex:1,minWidth:0 }}>
+              <div style={{ fontWeight:700,color:"#fff",fontSize:14,marginBottom:3 }}>{c.title}</div>
+              <div style={{ fontSize:11,color:"rgba(255,255,255,.5)",marginBottom:6 }}>{tileSubtitle(c)}</div>
+              <span style={{ display:"inline-flex",alignItems:"center",padding:"2px 9px",borderRadius:99,fontSize:11,fontWeight:700,background:"rgba(255,255,255,.08)",color:"rgba(255,255,255,.55)" }}>Tap to enquire</span>
+            </div>
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="rgba(226,242,8,.7)" strokeWidth="2.5"><path d="M9 18l6-6-6-6" strokeLinecap="round" strokeLinejoin="round"/></svg>
+          </div>
+        );
+      })}
       <div style={{ background: "var(--G1)", borderRadius: "var(--R12)", padding: "12px 14px", display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", border: "1px solid var(--G2)" }}>
         <div style={{ flex: 1, minWidth: 0 }}>
           <div style={{ fontWeight: 700, color: "var(--G8)", fontSize: 13, marginBottom: 1 }}>Prefer to speak to an advisor?</div>
@@ -2682,6 +2634,16 @@ function Dashboard({ data, isNewLogin }) {
   var shown = useRef(false);
   var _tp = useState(0); var taxPct = _tp[0]; var setTaxPct = _tp[1];
   var _tl = useState(false); var taxLoaded = _tl[0]; var setTaxLoaded = _tl[1];
+  var _sv = useState({}); var services = _sv[0]; var setServices = _sv[1];
+
+  useEffect(function() {
+    fetchServices().then(function(s) { setServices(s || {}); }).catch(function() {});
+  }, []);
+
+  function svcText(key, field, fallback) {
+    var s = services[key];
+    return (s && s[field]) || fallback;
+  }
 
   useEffect(function() {
     if (isNewLogin && !shown.current) {
@@ -2733,8 +2695,8 @@ function Dashboard({ data, isNewLogin }) {
         <div className="tax-hero-inner">
           <div className="tax-hero-yaccent" />
           <div className="tax-hero-ydot" />
-          <div className="tax-hero-title">BUK Money Tax</div>
-          <div className="tax-hero-sub">Upload documents, view submissions &amp; download completed returns</div>
+          <div className="tax-hero-title">{svcText("tax", "name", "BUK Money Tax")}</div>
+          <div className="tax-hero-sub">{svcText("tax", "description", "Upload documents, view submissions & download completed returns")}</div>
           <div className="tax-hero-footer">
             <div className="tax-hero-cta">
               Open Tax Portal
@@ -2748,18 +2710,18 @@ function Dashboard({ data, isNewLogin }) {
           <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>
         </div>
         <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ fontWeight: 800, color: "var(--G8)", fontSize: 14, marginBottom: 2 }}>BUK Money Protect</div>
-          <div style={{ color: "var(--G4)", fontSize: 12 }}>Get the right level of cover for you and your family</div>
+          <div style={{ fontWeight: 800, color: "var(--G8)", fontSize: 14, marginBottom: 2 }}>{svcText("protect", "name", "BUK Money Wills & Trusts")}</div>
+          <div style={{ color: "var(--G4)", fontSize: 12 }}>{svcText("protect", "description", "Plan ahead and protect what matters")}</div>
         </div>
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--G4)" strokeWidth="2.5" style={{ flexShrink: 0 }}><path d="M9 18l6-6-6-6" strokeLinecap="round" strokeLinejoin="round"/></svg>
       </div>
       <div className="svc fu" onClick={function() { setActive("maker"); }} style={{ animationDelay: "0.18s" }}>
         <div className="sico" style={{ background: "linear-gradient(135deg,#092727,#0d3535)", color: "#e2f208" }}>
-          <span style={{ fontFamily: "'DM Serif Display',serif", fontSize: 26, fontWeight: 700, color: "#e2f208", lineHeight: 1, userSelect: "none" }}>£</span>
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M10 21v-6h4v6"/></svg>
         </div>
         <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ fontWeight: 800, color: "var(--G8)", fontSize: 14, marginBottom: 2 }}>BUK Money Maker</div>
-          <div style={{ color: "var(--G4)", fontSize: 12 }}>Set up your pension &amp; investments</div>
+          <div style={{ fontWeight: 800, color: "var(--G8)", fontSize: 14, marginBottom: 2 }}>{svcText("maker", "name", "BUK Money Mortgages")}</div>
+          <div style={{ color: "var(--G4)", fontSize: 12 }}>{svcText("maker", "description", "Mortgage & protection advice, you can trust")}</div>
         </div>
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--G4)" strokeWidth="2.5" style={{ flexShrink: 0 }}><path d="M9 18l6-6-6-6" strokeLinecap="round" strokeLinejoin="round"/></svg>
       </div>

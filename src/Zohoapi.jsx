@@ -236,7 +236,8 @@ export async function fetchProtectRequests(contactRecordId) {
     // Return Added_Time so App.jsx can check the 24-hour window server-side
     return rows.map(r => ({
       id:          r.ID ?? null,
-      protectType: r.Protect_Type ?? "",
+      // New requests store the product name in Protect_Type1 ("Product Type", single line); older ones only have the Protect_Type dropdown
+      protectType: r.Protect_Type1 || r.Protect_Type || "",
       status:      r.Status ?? "",
       requestDate: r.Request_Date ?? "",
       addedTime:   r.Added_Time ?? r.added_time ?? null,   // epoch ms or Zoho date string
@@ -248,11 +249,13 @@ export async function fetchProtectRequests(contactRecordId) {
 export async function createProtectRequest(contactRecordId, protectType, appName = "buckley-rose") {
   console.log("[createProtectRequest] contactRecordId:", contactRecordId, "| protectType:", protectType);
   // Try multiple payloads — Zoho's code 3001 can come from wrong field value or wrong ID type.
+  // Product name goes in Protect_Type1 ("Product Type", single line) so any product added in Sub Service is accepted;
+  // the Protect_Type dropdown is left empty for new requests.
   const attempts = [
-    { Contacts: _cid(contactRecordId), Protect_Type: protectType, Status: "Pending", Request_Date: _today() },
-    { Contacts: _cid(contactRecordId), Protect_Type: protectType },
-    { Contacts: String(contactRecordId), Protect_Type: protectType, Status: "Pending", Request_Date: _today() },
-    { Contacts: String(contactRecordId), Protect_Type: protectType },
+    { Contacts: _cid(contactRecordId), Protect_Type1: protectType, Status: "Pending", Request_Date: _today() },
+    { Contacts: _cid(contactRecordId), Protect_Type1: protectType },
+    { Contacts: String(contactRecordId), Protect_Type1: protectType, Status: "Pending", Request_Date: _today() },
+    { Contacts: String(contactRecordId), Protect_Type1: protectType },
   ];
   for (let i = 0; i < attempts.length; i++) {
     try {
@@ -260,7 +263,7 @@ export async function createProtectRequest(contactRecordId, protectType, appName
       const r = await ZOHO.CREATOR.API.addRecord({ appName, formName: "Protect_Services_Request", data: { data: attempts[i] } });
       console.log(`[createProtectRequest] Attempt ${i + 1} response:`, r);
       if (r.code === 3000) return { success: true, id: r.data?.ID ?? r.ID ?? null };
-      console.warn(`[createProtectRequest] Attempt ${i + 1} failed code ${r.code}`);
+      console.warn(`[createProtectRequest] Attempt ${i + 1} failed code ${r.code}:`, JSON.stringify(r.error ?? r));
     } catch (e) { console.warn(`[createProtectRequest] Attempt ${i + 1} threw:`, e); }
   }
   console.error("[createProtectRequest] All attempts failed.");
@@ -296,8 +299,8 @@ export async function fetchMakerRequests(contactRecordId) {
     return rows.map(r => ({
       id:          r.ID ?? null,
       status:      r.Status ?? "",
-      // Report may expose the field as Request_Type or Product_Type — handle both
-      makerType:   r.Request_Type ?? r.Product_Type ?? r.Maker_Type ?? "",
+      // New requests store the product name in Request_Type1 (single line); older ones use the Request_Type dropdown
+      makerType:   r.Request_Type1 || r.Request_Type || r.Product_Type || r.Maker_Type || "",
       requestDate: r.Request_Date ?? "",
       addedTime:   r.Added_Time ?? r.added_time ?? null,
       raw:         r,
@@ -307,12 +310,13 @@ export async function fetchMakerRequests(contactRecordId) {
 
 export async function createMakerRequest(contactRecordId, requestType, appName = "buckley-rose") {
   console.log("[createMakerRequest] contactRecordId:", contactRecordId, "| requestType:", requestType);
-  // Confirmed form fields: Contacts (lookup), Request_Type (dropdown), Request_Date, Status
+  // Form fields: Contacts (lookup), Request_Type1 (single line — product name from Sub Service), Request_Date, Status
+  // The old Request_Type dropdown is left empty so any product name is accepted.
   const attempts = [
-    { Contacts: _cid(contactRecordId), Request_Type: requestType, Status: "Pending", Request_Date: _today() },
-    { Contacts: _cid(contactRecordId), Request_Type: requestType },
-    { Contacts: String(contactRecordId), Request_Type: requestType, Status: "Pending", Request_Date: _today() },
-    { Contacts: String(contactRecordId), Request_Type: requestType },
+    { Contacts: _cid(contactRecordId), Request_Type1: requestType, Status: "Pending", Request_Date: _today() },
+    { Contacts: _cid(contactRecordId), Request_Type1: requestType },
+    { Contacts: String(contactRecordId), Request_Type1: requestType, Status: "Pending", Request_Date: _today() },
+    { Contacts: String(contactRecordId), Request_Type1: requestType },
   ];
   for (let i = 0; i < attempts.length; i++) {
     try {
@@ -320,7 +324,7 @@ export async function createMakerRequest(contactRecordId, requestType, appName =
       const r = await ZOHO.CREATOR.API.addRecord({ appName, formName: "Money_Maker_Requests", data: { data: attempts[i] } });
       console.log(`[createMakerRequest] Attempt ${i + 1} response:`, r);
       if (r.code === 3000) return { success: true, id: r.data?.ID ?? r.ID ?? null };
-      console.warn(`[createMakerRequest] Attempt ${i + 1} failed code ${r.code}`);
+      console.warn(`[createMakerRequest] Attempt ${i + 1} failed code ${r.code}:`, JSON.stringify(r.error ?? r));
     } catch (e) { console.warn(`[createMakerRequest] Attempt ${i + 1} threw:`, e); }
   }
   console.error("[createMakerRequest] All attempts failed.");
@@ -519,6 +523,112 @@ export async function createEmailNotification(contactRecordId, topic, message, a
   } catch (e) {
     console.error("[createEmailNotification] Error:", e);
     return { success: false, id: null, message: e.message ?? "Failed." };
+  }
+}
+
+// ── SERVICES (dashboard card headers & descriptions) ─────────────────────────
+// Rows in All_Services1 are matched by position: 1st = Tax, 2nd = Maker/Mortgages, 3rd = Protect/Wills & Trusts.
+export async function fetchServices() {
+  try {
+    const rows = await fetchAllRecords("All_Services1");
+    const pick = (r) => r ? { name: String(r.Service_Name ?? "").trim(), description: String(r.Description ?? "").trim() } : null;
+    return { tax: pick(rows[0]), maker: pick(rows[1]), protect: pick(rows[2]) };
+  } catch (e) {
+    console.error("[fetchServices] Error:", e);
+    return { tax: null, maker: null, protect: null };
+  }
+}
+
+// ── SUB SERVICES (products shown inside a service page) ──────────────────────
+// Sub_Service_Report: Service (lookup → All_Services1), Sub_Service_Name, Sub_Service_Line (subform: Product, Show_As_Tile)
+// serviceKey uses the same position rule as fetchServices: "tax" | "maker" | "protect"
+// Each product gets `direct: true` when Show_As_Tile is ticked — shown on the main page instead of inside its tile.
+
+// Report on the standalone "sub service subform" form — each subform row is a record there
+const SUB_SERVICE_LINE_REPORT = "sub_service_subform_Report";
+
+// getAllRecords only returns subform rows as { ID, display_value: "Product Info" },
+// so read each row by its ID from the subform's own report to get the real Product / Show_As_Tile / Info fields.
+async function _subServiceLines(r) {
+  const rows = Array.isArray(r.Sub_Service_Line) ? r.Sub_Service_Line : [];
+  return Promise.all(rows.map(async row => {
+    if (!row || typeof row !== "object" || row.Product !== undefined || !row.ID) return row;
+    try {
+      const res = await ZOHO.CREATOR.API.getRecordById({ reportName: SUB_SERVICE_LINE_REPORT, id: String(row.ID) });
+      if (res.code === 3000 && res.data && res.data.Product !== undefined) return res.data;
+      console.warn("[fetchSubServices] subform row", row.ID, "code:", res?.code, res?.data);
+    } catch (e) { console.warn("[fetchSubServices] subform row read failed:", row.ID, e); }
+    return row;   // falls back to parsing display_value
+  }));
+}
+
+// Info → the ⓘ tooltip text on the product card
+function _parseLine(l) {
+  if (!l || typeof l !== "object") return { name: String(l ?? "").trim(), direct: false, tip: "" };
+  if (l.Product !== undefined) {
+    return {
+      name:   String(l.Product ?? "").trim(),
+      direct: l.Show_As_Tile === true || String(l.Show_As_Tile).toLowerCase() === "true",
+      tip:    String(l.Info ?? "").trim(),
+    };
+  }
+  // Fallback: "Product true Info text" / "Product false Info text"
+  const m = String(l.display_value ?? "").trim().match(/^(.*?)\s+(true|false)(?:\s+([\s\S]*))?$/i);
+  if (m) return { name: m[1].trim(), direct: m[2].toLowerCase() === "true", tip: String(m[3] ?? "").trim() };
+  return { name: String(l.display_value ?? "").trim(), direct: false, tip: "" };
+}
+
+export async function fetchSubServices(serviceKey) {
+  try {
+    const services = await fetchAllRecords("All_Services1");
+    const idx = { tax: 0, maker: 1, protect: 2 }[serviceKey];
+    const svc = services[idx];
+    if (!svc) return [];
+    const svcId = String(svc.ID);
+    const rows = await fetchAllRecords("Sub_Service_Report");
+    console.log("[fetchSubServices] service:", svcId, "| rows:", rows);
+    const mine = rows.filter(r => {
+      const s = r.Service;
+      const sid = s && typeof s === "object" ? (s.ID ?? s.id) : s;
+      return String(sid ?? "") === svcId;
+    });
+    const cats = await Promise.all(mine.map(async r => {
+      const lines = await _subServiceLines(r);
+      const products = lines
+        .map(_parseLine)
+        .filter(p => p.name)
+        .map((p, i) => ({ id: String(r.ID) + "_" + i, zt: p.name, label: p.name, direct: p.direct, tip: p.tip }));
+      const title = String(r.Sub_Service_Name ?? "").trim();
+      // No subform rows → the Sub Service itself is the product, shown directly on the page (tooltip from the main form's Info)
+      if (!products.length && title) products.push({ id: String(r.ID) + "_0", zt: title, label: title, direct: true, tip: String(r.Info ?? "").trim() });
+      return { id: String(r.ID), title, description: String(r.Description ?? "").trim(), products };
+    }));
+    // Keep Sub Services with an empty Sub_Service_Line too — they still show their name and Description
+    return cats.filter(c => c.title);
+  } catch (e) {
+    console.error("[fetchSubServices] Error:", e);
+    return [];
+  }
+}
+
+// ── DOCUMENTS INSTRUCTION (Required Documents popup on the Tax upload page) ───
+// All_Documents_Instructions: Heading (single line), Description_Line (subform → document_subform: Description)
+// The subform has one field, so getAllRecords' display_value is the Description text itself.
+export async function fetchDocumentInstructions() {
+  try {
+    const rows = await fetchAllRecords("All_Documents_Instructions");
+    return rows
+      .map(r => ({
+        id:      String(r.ID),
+        heading: String(r.Heading ?? "").trim(),
+        items:   (Array.isArray(r.Description_Line) ? r.Description_Line : [])
+          .map(l => String((l && typeof l === "object" ? (l.Description ?? l.display_value) : l) ?? "").trim())
+          .filter(Boolean),
+      }))
+      .filter(s => s.heading || s.items.length);
+  } catch (e) {
+    console.error("[fetchDocumentInstructions] Error:", e);
+    return [];
   }
 }
 
