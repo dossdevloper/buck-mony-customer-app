@@ -377,6 +377,19 @@ export async function fetchFinancialYears() {
   } catch (e) { console.error("[fetchFinancialYears] Error:", e); return []; }
 }
 
+// Find the contact's Buk_Money_Tax record for this financial year, or create it.
+async function _getOrCreateTaxMain(contactRecordId, financialYearId, appName) {
+  try {
+    const existing = await fetchAllRecords("All_Buk_Money_Taxes", { criteria: `Contact_Name == ${contactRecordId} and Financial_Year == ${financialYearId}` });
+    if (existing.length > 0 && existing[0].ID) return existing[0].ID;
+  } catch (_e) {}
+  const mainRec = await ZOHO.CREATOR.API.addRecord({ appName, formName: "Buk_Money_Tax", data: { data: { Contact_Name: _cid(contactRecordId), Financial_Year: financialYearId } } });
+  if (mainRec.code !== 3000) throw new Error(`addRecord Buk_Money_Tax: code ${mainRec.code}`);
+  const mainId = mainRec.data?.ID ?? mainRec.ID ?? null;
+  if (!mainId) throw new Error("No main record ID returned.");
+  return mainId;
+}
+
 export async function createTaxRecord(contactRecordId, financialYearId, fileInputId, onProgress = null, appName = "buckley-rose") {
   try {
     const el = document.getElementById(fileInputId);
@@ -384,17 +397,7 @@ export async function createTaxRecord(contactRecordId, financialYearId, fileInpu
     const file = el.files[0];
     if (!file) throw new Error("No file selected.");
     if (onProgress) onProgress(10);
-    let mainId = null;
-    try {
-      const existing = await fetchAllRecords("All_Buk_Money_Taxes", { criteria: `Contact_Name == ${contactRecordId} and Financial_Year == ${financialYearId}` });
-      if (existing.length > 0) { mainId = existing[0].ID ?? null; }
-    } catch (_e) {}
-    if (!mainId) {
-      const mainRec = await ZOHO.CREATOR.API.addRecord({ appName, formName: "Buk_Money_Tax", data: { data: { Contact_Name: _cid(contactRecordId), Financial_Year: financialYearId } } });
-      if (mainRec.code !== 3000) throw new Error(`addRecord Buk_Money_Tax: code ${mainRec.code}`);
-      mainId = mainRec.data?.ID ?? mainRec.ID ?? null;
-      if (!mainId) throw new Error("No main record ID returned.");
-    }
+    const mainId = await _getOrCreateTaxMain(contactRecordId, financialYearId, appName);
     if (onProgress) onProgress(30);
     const subRec = await ZOHO.CREATOR.API.addRecord({ appName, formName: "Buk_Money_Tax_SF", data: { data: { Buk_Money_Tax: mainId, Status: "Pending" } } });
     if (subRec.code !== 3000) throw new Error(`addRecord Buk_Money_Tax_SF: code ${subRec.code}`);
@@ -462,6 +465,120 @@ const fullUrl = recId2
       return { id: r.ID ?? null, recordId: r.ID ?? null, fileName: fp.replace(/^[0-9]+_/, "").replace(/_/g, " ") || "Document", downloadUrl: fullUrl, financialYear, raw: r };
     });
   } catch (e) { console.error("[fetchTaxCompletedDocs] Error:", e); return []; }
+}
+
+// ── MILEAGE ───────────────────────────────────────────────────────────────────
+// Mileage is stored in the "Mileage_Lines" subform on Buk_Money_Tax
+// (subform form "Mileage_subform", report "Mileage_subform_Report"), under the
+// contact's Buk_Money_Tax record for the chosen financial year.
+//   Mileage_subform fields:  Date_field (date, DD-Mon-YYYY) · Mileage (single line)
+//   Back-link to parent:     Buk_Money_Tax (lookup Zoho adds when the form is used as a subform)
+const MILEAGE_SF_FORM   = "Mileage_subform";
+const MILEAGE_SF_REPORT = "Mileage_subform_Report";
+const MILEAGE_SF_FIELD  = "Mileage_Lines";
+
+function _idOf(v) {
+  if (!v) return "";
+  return typeof v === "object" ? String(v.ID ?? v.id ?? "").trim() : String(v).trim();
+}
+
+// "YYYY-MM-DD" (from <input type="date">) → "DD-Mon-YYYY" for Zoho
+function _isoToZoho(dateStr) {
+  const p = String(dateStr || "").split("-");
+  const M = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"][parseInt(p[1], 10) - 1];
+  return (p.length === 3 && M) ? `${p[2].padStart(2,"0")}-${M}-${p[0]}` : _today();
+}
+
+// Edit an existing mileage row (date and mileage) in Mileage_subform_Report.
+export async function updateMileageRecord(rowId, dateStr, mileage, appName = "buckley-rose") {
+  try {
+    const payload = { Date_field: _isoToZoho(dateStr), Mileage: String(mileage) };
+    console.log("[updateMileageRecord] id:", rowId, "payload:", payload);
+    const r = await ZOHO.CREATOR.API.updateRecord({ appName, reportName: MILEAGE_SF_REPORT, id: String(rowId), data: { data: payload } });
+    console.log("[updateMileageRecord] response:", r);
+    if (r.code !== 3000) throw new Error(`updateRecord ${MILEAGE_SF_REPORT}: code ${r.code}`);
+    return { success: true };
+  } catch (e) {
+    console.error("[updateMileageRecord] Error:", e);
+    return { success: false, message: e.message ?? "Could not update mileage." };
+  }
+}
+
+// dateStr comes from <input type="date"> as "YYYY-MM-DD".
+export async function createMileageRecord(contactRecordId, financialYearId, dateStr, mileage, appName = "buckley-rose") {
+  try {
+    const row = { Date_field: _isoToZoho(dateStr), Mileage: String(mileage) };
+    const mainId = await _getOrCreateTaxMain(contactRecordId, financialYearId, appName);
+
+    // 1) Add the row directly to the subform form, linked to the parent (same pattern as Buk_Money_Tax_SF).
+    try {
+      const payload = Object.assign({ Buk_Money_Tax: String(mainId) }, row);
+      console.log("[createMileageRecord] addRecord payload:", payload);
+      const r = await ZOHO.CREATOR.API.addRecord({ appName, formName: MILEAGE_SF_FORM, data: { data: payload } });
+      console.log("[createMileageRecord] addRecord response:", r);
+      if (r.code === 3000) return { success: true, id: r.data?.ID ?? r.ID ?? null };
+    } catch (e1) { console.warn("[createMileageRecord] addRecord failed, trying parent update:", e1); }
+
+    // 2) Fallback: append a row to the parent's Mileage_Lines subform, keeping the existing rows.
+    const cur = await ZOHO.CREATOR.API.getRecordById({ appName, reportName: "All_Buk_Money_Taxes", id: String(mainId) });
+    const existing = (cur && cur.code === 3000 && Array.isArray(cur.data?.[MILEAGE_SF_FIELD])) ? cur.data[MILEAGE_SF_FIELD] : [];
+    const lines = existing.map(l => ({ ID: _idOf(l) })).filter(l => l.ID).concat([row]);
+    console.log("[createMileageRecord] updateRecord lines:", lines);
+    const u = await ZOHO.CREATOR.API.updateRecord({ appName, reportName: "All_Buk_Money_Taxes", id: String(mainId), data: { data: { [MILEAGE_SF_FIELD]: lines } } });
+    console.log("[createMileageRecord] updateRecord response:", u);
+    if (u.code !== 3000) throw new Error(`Saving mileage failed: code ${u.code}`);
+    return { success: true, id: null };
+  } catch (e) {
+    console.error("[createMileageRecord] Error:", e);
+    return { success: false, id: null, message: e.message ?? "Could not save mileage." };
+  }
+}
+
+// All mileage rows for the contact, read from Mileage_subform_Report, labelled with their financial year.
+export async function fetchMileage(contactRecordId) {
+  try {
+    // Parent records give the financial year and the IDs of their Mileage_Lines rows.
+    const parents = await fetchAllRecords("All_Buk_Money_Taxes", { criteria: `Contact_Name == ${contactRecordId}` });
+    const yearByParent = {}; const yearByRow = {};
+    parents.forEach(pr => {
+      const pid = _idOf(pr.ID);
+      const fy = pr.Financial_Year;
+      const label = (fy ? (typeof fy === "object" ? String(fy.display_value ?? fy.zc_display_value ?? fy.value ?? "").trim() : String(fy).trim()) : "") || "Unknown Year";
+      yearByParent[pid] = label;
+      (Array.isArray(pr[MILEAGE_SF_FIELD]) ? pr[MILEAGE_SF_FIELD] : []).forEach(l => { const id = _idOf(l); if (id) yearByRow[id] = label; });
+    });
+
+    const rowIds = Object.keys(yearByRow);
+    const rows = [];
+    // Read those rows from the report in batches of 50.
+    for (let i = 0; i < rowIds.length; i += 50) {
+      const criteria = rowIds.slice(i, i + 50).map(id => `ID == ${id}`).join(" || ");
+      try { rows.push(...await fetchAllRecords(MILEAGE_SF_REPORT, { criteria: `(${criteria})` })); }
+      catch (e) { console.warn("[fetchMileage] row batch failed:", e); }
+    }
+    // Also pick up rows linked by the Buk_Money_Tax back-lookup (in case the parent didn't list them).
+    try {
+      const linked = await fetchAllRecords(MILEAGE_SF_REPORT, { criteria: `Buk_Money_Tax.Contact_Name == ${contactRecordId}` });
+      const seen = new Set(rows.map(r => _idOf(r.ID)));
+      linked.forEach(r => { if (!seen.has(_idOf(r.ID))) rows.push(r); });
+    } catch { /* back-lookup not available — parent row IDs are enough */ }
+
+    const MON = ["jan","feb","mar","apr","may","jun","jul","aug","sep","oct","nov","dec"];
+    const dateMs = s => { const m = String(s || "").match(/^(\d{1,2})-([A-Za-z]{3})-(\d{4})/); const mi = m ? MON.indexOf(m[2].toLowerCase()) : -1; return mi < 0 ? 0 : new Date(+m[3], mi, +m[1]).getTime(); };
+    return rows
+      .filter(r => String(r.Mileage ?? "").trim() !== "")
+      .map(r => {
+        const id = _idOf(r.ID);
+        return {
+          id,
+          date:          String(r.Date_field ?? "").trim(),
+          miles:         parseFloat(String(r.Mileage).replace(/[^0-9.]/g, "")) || 0,
+          financialYear: yearByRow[id] || yearByParent[_idOf(r.Buk_Money_Tax)] || "Unknown Year",
+          raw:           r,
+        };
+      })
+      .sort((a, b) => dateMs(b.date) - dateMs(a.date));
+  } catch (e) { console.error("[fetchMileage] Error:", e); return []; }
 }
 
 export async function fetchTermsAndConditions() {

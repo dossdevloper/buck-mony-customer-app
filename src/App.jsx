@@ -15,6 +15,9 @@ import { initZoho, checkUserPackageStatus, fetchPackages, fetchPackageById,
   fetchServices,
   fetchSubServices,
   fetchDocumentInstructions,
+  createMileageRecord,
+  fetchMileage,
+  updateMileageRecord,
 } from "./Zohoapi";
 
 const LOGO_URL = "https://creatorapp.zohopublic.eu/file/luke_buckleyrose/buckley-rose/All_Organization_Details/224735000000021039/Image/image-download/fjpZdubfyU9fjAXCBvz7Xn2Hx8PUpNsQhbXFxdKtCme3nGbM0u5TkKaBPWR8VjqnAK9ykfeZsbjSxZt3wR5fGWuCUr3xy7Pkj6dp?filepath=/1774928378801734_BUK_MONEY_LOGO_-_white_circle.png";
@@ -1422,19 +1425,19 @@ function CameraModal({ onCapture, onClose }) {
 function TaxSection({ contactRecordId, onBack }) {
   var _v = useState(null); var view = _v[0]; var setView = _v[1];
   if (view === "sub")  return <TaxSubmit  contactRecordId={contactRecordId} onBack={function() { setView(null); }} />;
-  if (view === "sbmt") return <TaxSubmitted contactRecordId={contactRecordId} onBack={function() { setView(null); }} />;
+  if (view === "mile") return <TaxMileage contactRecordId={contactRecordId} onBack={function() { setView(null); }} />;
   if (view === "done") return <TaxCompleted contactRecordId={contactRecordId} onBack={function() { setView(null); }} />;
   var items = [
     { id: "sub",
       bg: "linear-gradient(135deg,#092727 0%,#0d3535 100%)", ic: "#e2f208", borderCol: "rgba(226,242,8,.25)",
       title: "Submit a Document",
-      sub: "Upload or capture documents to your advisor",
+      sub: "Upload and view your documents",
       icon: <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg> },
-    { id: "sbmt",
-      bg: "linear-gradient(135deg,#0d3535 0%,#0f3d3d 100%)", ic: "#e2f208", borderCol: "rgba(226,242,8,.2)",
-      title: "All Documents",
-      sub: "View all your uploaded files",
-      icon: <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg> },
+    { id: "mile",
+      bg: "linear-gradient(135deg,#092727 0%,#0d3535 100%)", ic: "#e2f208", borderCol: "rgba(226,242,8,.25)",
+      title: "Enter Your Mileage",
+      sub: "Record and view your business mileage",
+      icon: <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="1" y="3" width="15" height="13"/><polygon points="16 8 20 8 23 11 23 16 16 16 16 8"/><circle cx="5.5" cy="18.5" r="2.5"/><circle cx="18.5" cy="18.5" r="2.5"/></svg> },
     { id: "done",
       bg: "linear-gradient(135deg,#0f3d3d 0%,#092727 100%)", ic: "#e2f208", borderCol: "rgba(205,43,50,.35)",
       title: "Completed Tax Returns",
@@ -1468,6 +1471,242 @@ function TaxSection({ contactRecordId, onBack }) {
     </div>
   );
 }
+function _todayISO() {
+  var d = new Date();
+  return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+}
+
+function _sumMiles(list) { return list.reduce(function(s, m) { return s + m.miles; }, 0); }
+function _fmtMiles(n) { return (Math.round(n * 10) / 10).toLocaleString("en-GB"); }
+
+// "23-Nov-2026" (Zoho) → "2026-11-23" for <input type="date">
+function _zohoToISO(s) {
+  var m = String(s || "").match(/^(\d{1,2})-([A-Za-z]{3})-(\d{4})/);
+  if (!m) return "";
+  var mi = ["jan","feb","mar","apr","may","jun","jul","aug","sep","oct","nov","dec"].indexOf(m[2].toLowerCase());
+  return mi < 0 ? "" : m[3] + "-" + String(mi + 1).padStart(2, "0") + "-" + m[1].padStart(2, "0");
+}
+
+// Mileage entries inside a tax-year folder, with inline edit of date and mileage
+function MileageList({ entries, onChanged }) {
+  var _ei = useState(null); var editId = _ei[0]; var setEditId = _ei[1];
+  var _ed = useState("");   var editDate = _ed[0]; var setEditDate = _ed[1];
+  var _em = useState("");   var editMiles = _em[0]; var setEditMiles = _em[1];
+  var _es = useState(false); var saving = _es[0]; var setSaving = _es[1];
+
+  if (!entries || !entries.length) return null;
+
+  function startEdit(m) { setEditId(m.id); setEditDate(_zohoToISO(m.date) || _todayISO()); setEditMiles(String(m.miles)); }
+  function cancelEdit() { if (!saving) setEditId(null); }
+  async function saveEdit(m) {
+    var n = parseFloat(editMiles);
+    if (!editDate) { sw({ title: "Date Required", html: "Please choose a date.", icon: "error" }); return; }
+    if (!(n > 0)) { sw({ title: "Mileage Required", html: "Please enter your mileage.", icon: "error" }); return; }
+    setSaving(true);
+    var r = await updateMileageRecord(m.id, editDate, n);
+    setSaving(false);
+    if (r.success) { setEditId(null); if (onChanged) onChanged(); }
+    else sw({ title: "Update Failed", html: r.message || "Please try again.", icon: "error" });
+  }
+
+  var iconBtn = { borderRadius: 6, width: 30, height: 30, cursor: "pointer", display: "inline-flex", alignItems: "center", justifyContent: "center", flexShrink: 0, padding: 0 };
+  var smallInp = { fontFamily: "'DM Sans',sans-serif", fontSize: 13, fontWeight: 600, color: "var(--G8)", border: "1.5px solid var(--N)", borderRadius: 6, padding: "5px 8px", outline: "none", background: "#fff", boxSizing: "border-box", minWidth: 0 };
+  return (
+    <div style={{ marginTop: 6, marginBottom: 8 }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", margin: "4px 2px 8px" }}>
+        <div style={{ fontSize: 12, fontWeight: 800, color: "#092727", textTransform: "uppercase", letterSpacing: ".04em" }}>Mileage</div>
+        <div style={{ fontSize: 12, fontWeight: 700, color: "var(--G6)" }}>Total: {_fmtMiles(_sumMiles(entries))}</div>
+      </div>
+      {entries.map(function(m, i) {
+        return (
+          <div key={m.id || i} style={{ background: "#fff", border: "1px solid var(--G2)", borderRadius: "var(--R12)", padding: "10px 14px", marginBottom: 8, boxShadow: "var(--S1)", display: "flex", alignItems: "center", gap: 10 }}>
+            <div style={{ width: 36, height: 36, borderRadius: "var(--R8)", background: "var(--NL)", display: "flex", alignItems: "center", justifyContent: "center", color: "#092727", flexShrink: 0 }}>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><rect x="1" y="3" width="15" height="13"/><polygon points="16 8 20 8 23 11 23 16 16 16 16 8"/><circle cx="5.5" cy="18.5" r="2.5"/><circle cx="18.5" cy="18.5" r="2.5"/></svg>
+            </div>
+            {editId === m.id ? (
+              /* ── EDIT MODE ── */
+              <div style={{ flex: 1, minWidth: 0, display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                <input type="date" value={editDate} max={_todayISO()} disabled={saving}
+                  onChange={function(e) { setEditDate(e.target.value); }}
+                  style={Object.assign({}, smallInp, { flex: "1 1 130px" })} />
+                <input type="number" inputMode="decimal" min="0" step="0.1" value={editMiles} disabled={saving}
+                  onChange={function(e) { setEditMiles(e.target.value); }}
+                  onKeyDown={function(e) { if (e.key === "Enter") saveEdit(m); if (e.key === "Escape") cancelEdit(); }}
+                  style={Object.assign({}, smallInp, { flex: "1 1 70px", width: 80 })} />
+                <button onClick={function() { saveEdit(m); }} disabled={saving} title="Save"
+                  style={Object.assign({}, iconBtn, { background: "#15803d", border: "none", cursor: saving ? "not-allowed" : "pointer" })}>
+                  {saving
+                    ? <span style={{ width: 12, height: 12, border: "2px solid rgba(255,255,255,.4)", borderTopColor: "#fff", borderRadius: "50%", display: "inline-block", animation: "spin .9s linear infinite" }} />
+                    : <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#ffffff" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><path d="M20 6L9 17l-5-5"/></svg>}
+                </button>
+                <button onClick={cancelEdit} disabled={saving} title="Cancel"
+                  style={Object.assign({}, iconBtn, { background: "#dde6e6", border: "none" })}>
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#4a6060" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                </button>
+              </div>
+            ) : (
+              /* ── DISPLAY MODE ── */
+              <>
+                <div style={{ flex: 1, minWidth: 0, fontWeight: 700, color: "var(--G8)", fontSize: 13 }}>{m.date || "—"}</div>
+                <div style={{ fontWeight: 800, color: "#092727", fontSize: 13, whiteSpace: "nowrap" }}>{_fmtMiles(m.miles)}</div>
+                {m.id && (
+                  <button onClick={function() { startEdit(m); }} title="Edit date and mileage"
+                    style={Object.assign({}, iconBtn, { background: "#e8f0f0", border: "1.5px solid #092727" })}>
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#092727" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
+                  </button>
+                )}
+              </>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+// Saved mileage, grouped into financial-year folders — shown under the form on "Enter Your Mileage".
+// Re-fetches whenever refreshKey changes (after each save) and opens the folder for focusYear.
+function MileageLog({ contactRecordId, refreshKey, focusYear }) {
+  var _g = useState([]); var groups = _g[0]; var setGroups = _g[1];
+  var _l = useState(true); var loading = _l[0]; var setLoading = _l[1];
+  var _o = useState(null); var openYear = _o[0]; var setOpenYear = _o[1];
+  var _lk = useState(0); var editKey = _lk[0]; var setEditKey = _lk[1];   // bumps after an edit
+  var lastRefresh = useRef(null);
+
+  useEffect(function() {
+    var alive = true;
+    var newSave = lastRefresh.current !== refreshKey;   // first load or a new entry was saved
+    lastRefresh.current = refreshKey;
+    fetchMileage(contactRecordId).then(function(list) {
+      if (!alive) return;
+      var map = {};
+      list.forEach(function(m) { var yr = m.financialYear || "Unknown Year"; if (!map[yr]) map[yr] = { year: yr, miles: [] }; map[yr].miles.push(m); });
+      var sorted = Object.values(map).sort(function(a, b) { return b.year.localeCompare(a.year); });
+      setGroups(sorted);
+      setOpenYear(function(prev) {
+        if (newSave && focusYear && map[focusYear]) return focusYear;   // jump to the year just saved to
+        if (prev && map[prev]) return prev;                               // after an edit, stay where you were
+        return sorted.length > 0 ? sorted[0].year : null;
+      });
+      setLoading(false);
+    });
+    return function() { alive = false; };
+  }, [contactRecordId, refreshKey, editKey]);
+
+  return (
+    <div style={{ marginTop: 22, paddingTop: 18, borderTop: "1px solid var(--G2)" }}>
+      <h4 style={{ fontSize: 16, fontWeight: 800, color: "#092727", marginBottom: 4 }}>Your Mileage Log</h4>
+      <p style={{ color: "var(--G4)", fontSize: 13, marginBottom: 14, lineHeight: 1.6 }}>Mileage you've submitted, organised by financial year.</p>
+      {loading && <div style={{ textAlign: "center", padding: "24px 0" }}><div className="sa" style={{ width: 28, height: 28, borderRadius: "50%", border: "3px solid var(--G1)", borderTopColor: "#092727", margin: "0 auto", display: "block" }} /></div>}
+      {!loading && groups.length === 0 && <div style={{ textAlign: "center", padding: "24px 0", fontWeight: 600, color: "var(--G6)", fontSize: 13 }}>No mileage submitted yet</div>}
+      {!loading && groups.map(function(g) {
+        return (
+          <div key={g.year} style={{ marginBottom: 12 }}>
+            <div className="yfolder" onClick={function() { setOpenYear(openYear === g.year ? null : g.year); }}>
+              <div style={{ width: 42, height: 42, borderRadius: 11, background: "linear-gradient(135deg,#e8f0f0,#d0e4e4)", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0, color: "#092727" }}>
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+              </div>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ fontWeight: 800, color: "#ffffff", fontSize: 14, marginBottom: 2 }}>{g.year}</div>
+                <div style={{ fontSize: 12, color: "var(--G4)" }}>{g.miles.length} entr{g.miles.length !== 1 ? "ies" : "y"} · Total: {_fmtMiles(_sumMiles(g.miles))}</div>
+              </div>
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--G4)" strokeWidth="2.5" style={{ flexShrink: 0, transition: "transform .2s", transform: openYear === g.year ? "rotate(90deg)" : "none" }}><path d="M9 18l6-6-6-6" strokeLinecap="round" strokeLinejoin="round"/></svg>
+            </div>
+            {openYear === g.year && (
+              <div className="fi" style={{ paddingLeft: 12, borderLeft: "2px solid var(--G2)", marginLeft: 20, marginTop: 4 }}>
+                <MileageList entries={g.miles} onChanged={function() { setEditKey(function(k) { return k + 1; }); }} />
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function TaxMileage({ contactRecordId, onBack }) {
+  var _yr = useState([]); var years = _yr[0]; var setYears = _yr[1];
+  var _sy = useState(null); var selYear = _sy[0]; var setSelYear = _sy[1];
+  var _ly = useState(true); var loadingYears = _ly[0]; var setLoadingYears = _ly[1];
+  var _dt = useState(_todayISO()); var date = _dt[0]; var setDate = _dt[1];
+  var _mi = useState(""); var miles = _mi[0]; var setMiles = _mi[1];
+  var _sv = useState(false); var saving = _sv[0]; var setSaving = _sv[1];
+  var _er = useState({}); var errs = _er[0]; var setErrs = _er[1];
+  var _rk = useState(0); var refreshKey = _rk[0]; var setRefreshKey = _rk[1];
+  var _fy = useState(null); var focusYear = _fy[0]; var setFocusYear = _fy[1];
+
+  useEffect(function() {
+    fetchFinancialYears().then(function(yrs) {
+      setYears(yrs);
+      if (yrs.length > 0) setSelYear(yrs[0]);
+      setLoadingYears(false);
+    });
+  }, []);
+
+  async function save() {
+    if (saving || !selYear) return;
+    var m = parseFloat(miles);
+    var e = {};
+    if (!date) e.date = "Please choose a date.";
+    if (!(m > 0)) e.miles = "Please enter your mileage.";
+    setErrs(e);
+    if (Object.keys(e).length) return;
+    setSaving(true);
+    var r = await createMileageRecord(contactRecordId, selYear.id, date, m);
+    setSaving(false);
+    if (r.success) {
+      setMiles("");
+      setFocusYear(selYear.label);
+      setRefreshKey(function(k) { return k + 1; });   // reload the log below
+      sw({ title: "Mileage Saved", html: "<strong>" + m + " miles</strong> saved for <strong>" + selYear.label + "</strong>.", icon: "success", confirmButtonText: "Great!" });
+    } else {
+      sw({ title: "Could Not Save", html: r.message || "Please try again.", icon: "error" });
+    }
+  }
+
+  var backBtn = function(mt) {
+    return <button className="bck" onClick={onBack} style={mt ? { marginTop: 18 } : undefined}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round"><path d="M19 12H5M12 5l-7 7 7 7"/></svg> BUK Money Tax</button>;
+  };
+  return (
+    <div className="fu">
+      {backBtn(false)}
+      <h3 style={{ fontSize: 19, fontWeight: 800, color: "#092727", marginBottom: 5 }}>Enter Your Mileage</h3>
+      <p style={{ color: "var(--G4)", fontSize: 13, marginBottom: 18, lineHeight: 1.6 }}>Record the date and mileage of your business journey.</p>
+      {loadingYears
+        ? <div style={{ marginBottom: 18, background: "var(--G1)", borderRadius: "var(--R8)", padding: "12px", display: "flex", alignItems: "center", gap: 10 }}><div className="sa" style={{ width: 18, height: 18, borderRadius: "50%", border: "2px solid var(--G2)", borderTopColor: "#092727", flexShrink: 0 }} /><span style={{ fontSize: 13, color: "var(--G4)" }}>Loading financial years…</span></div>
+        : years.length === 0
+        ? <div style={{ marginBottom: 18, background: "var(--AML)", border: "1px solid var(--AM)", borderRadius: "var(--R8)", padding: "12px", fontSize: 13, color: "var(--AM)", fontWeight: 600 }}>⚠️ No financial years found. Please contact your advisor.</div>
+        : <div style={{ marginBottom: 16 }}>
+            <label className="lbl">Financial Year</label>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              {years.map(function(yr) {
+                return <button key={yr.id} onClick={function() { setSelYear(yr); }} className={"ytb " + (selYear && selYear.id === yr.id ? "yon" : "yof")}>{yr.label}</button>;
+              })}
+            </div>
+          </div>
+      }
+      <div style={{ marginBottom: 14 }}>
+        <label className="lbl">Date</label>
+        <input type="date" value={date} max={_todayISO()} onChange={function(e) { setDate(e.target.value); }} style={inputSty(errs.date)} />
+        {errs.date && <div style={{ color: "var(--R)", fontSize: 12, marginTop: 4 }}>{errs.date}</div>}
+      </div>
+      <div style={{ marginBottom: 16 }}>
+        <label className="lbl">Mileage</label>
+        <input type="number" inputMode="decimal" min="0" step="0.1" placeholder="e.g. 24.5" value={miles}
+          onChange={function(e) { setMiles(e.target.value); }}
+          onKeyDown={function(e) { if (e.key === "Enter") save(); }}
+          style={inputSty(errs.miles)} />
+        {errs.miles && <div style={{ color: "var(--R)", fontSize: 12, marginTop: 4 }}>{errs.miles}</div>}
+      </div>
+      <button className="btn" onClick={save} disabled={saving || !selYear} style={{ width: "100%", justifyContent: "center", padding: "13px", marginBottom: 12 }}>
+        {saving ? "Saving…" : "Save Mileage"}
+      </button>
+      <MileageLog contactRecordId={contactRecordId} refreshKey={refreshKey} focusYear={focusYear} />
+      {backBtn(true)}
+    </div>
+  );
+}
+
 var _openInfoModalRef = { current: null };
 function _openInfoModal() {
   if (_openInfoModalRef.current) _openInfoModalRef.current();
@@ -1551,7 +1790,8 @@ function TaxSubmit({ contactRecordId, onBack }) {
   var _f = useState(null); var f = _f[0]; var setF = _f[1];
   var _st = useState("idle"); var st = _st[0]; var setSt = _st[1];
   var _pc = useState(0); var pct = _pc[0]; var setPct = _pc[1];
-  var _dn = useState([]); var done = _dn[0]; var setDone = _dn[1];
+  var _rk = useState(0); var refreshKey = _rk[0]; var setRefreshKey = _rk[1];   // reloads "Your Documents" after an upload
+  var _fy = useState(null); var focusYear = _fy[0]; var setFocusYear = _fy[1];
   var _ly = useState(true); var loadingYears = _ly[0]; var setLoadingYears = _ly[1];
   /* ── NEW: pre-upload filename edit state ── */
   var _en = useState(false); var editingName = _en[0]; var setEditingName = _en[1];
@@ -1607,8 +1847,8 @@ var fileRef = useRef(null);
     var r = await createTaxRecord(contactRecordId, selYear, FID, function(p) { setPct(p); });
     if (r.success) {
       setSt("success"); setPct(100);
-      var info = { name: r.fileName, year: (yearRec && yearRec.label) || selYear, at: new Date().toLocaleString("en-GB") };
-      setDone(function(p) { return p.concat([info]); });
+      setFocusYear((yearRec && yearRec.label) || null);
+      setRefreshKey(function(k) { return k + 1; });
       var el2 = document.getElementById(FID); if (el2) el2.value = "";
       sw({ title: "Uploaded!", html: "<strong>" + r.fileName + "</strong> submitted for <strong>" + ((yearRec && yearRec.label) || selYear) + "</strong>.", icon: "success", confirmButtonText: "Great!" });
      setTimeout(function() { setF(null); setSt("idle"); setPct(0); setEditVal(""); setEditingName(false); }, 1500);
@@ -1737,23 +1977,7 @@ var fileRef = useRef(null);
      {/* was: disabled={!selYear} — now also disabled while editing name */}
 {f && st === "idle" && <button className="btn" onClick={upload} disabled={!selYear || editingName} style={{ width: "100%", justifyContent: "center", padding: "13px", marginBottom: 12 }}>⬆ Upload Document</button>}
       {st === "success" && <UB pct={100} status="success" />}
-      {done.length > 0 && (
-        <div style={{ marginTop: 18 }}>
-          <div className="lbl">Uploaded this session ({done.length})</div>
-          {done.map(function(d, i) {
-            return (
-              <div key={i} className="fi" style={{ background: "var(--GRL)", border: "1px solid var(--GR)", borderRadius: "var(--R8)", padding: "10px 12px", marginBottom: 7, display: "flex", alignItems: "center", gap: 10 }}>
-                <span style={{ color: "var(--GR)" }}>✅</span>
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontSize: 13, fontWeight: 700, color: "var(--G8)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{d.name.startsWith("capture_") ? "📷 Camera capture" : d.name}</div>
-                  <div style={{ fontSize: 11, color: "var(--G4)" }}>{d.year} · {d.at}</div>
-                </div>
-                <span className="tag tg">Saved</span>
-              </div>
-            );
-          })}
-        </div>
-      )}
+      <TaxSubmitted contactRecordId={contactRecordId} refreshKey={refreshKey} focusYear={focusYear} />
      <div style={{ background: "var(--G1)", borderRadius: "var(--R12)", padding: "12px 14px", display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", border: "1px solid var(--G2)", marginTop: 18 }}>
   <div style={{ flex: 1, minWidth: 0 }}>
     <div style={{ fontWeight: 700, color: "var(--G8)", fontSize: 13, marginBottom: 1 }}>Need help with your documents?</div>
@@ -1998,7 +2222,8 @@ function SuccessModal({ title, html, onClose }) {
   );
 }
 
-function TaxSubmitted({ contactRecordId, onBack }) {
+// Submitted documents, grouped into financial-year folders — shown under the upload area on "Submit a Document".
+function TaxSubmitted({ contactRecordId, refreshKey, focusYear }) {
   var _g = useState([]); var groups = _g[0]; var setGroups = _g[1];
   var _l = useState(true); var loading = _l[0]; var setLoading = _l[1];
   var _o = useState(null); var openYear = _o[0]; var setOpenYear = _o[1];
@@ -2098,19 +2323,23 @@ function cancelEdit() {
     }
   }
 
+  // Reloads on first show and after every upload (refreshKey); opens the folder of the year just uploaded to.
   useEffect(function() {
+    var alive = true;
     fetchTaxSubmittedDocs(contactRecordId).then(function(docs) {
+      if (!alive) return;
       var map = {};
       docs.forEach(function(d) { var yr = d.financialYear || "Unknown Year"; if (!map[yr]) map[yr] = { year: yr, docs: [] }; map[yr].docs.push(d); });
       var sorted = Object.values(map).sort(function(a, b) { return b.year.localeCompare(a.year); });
       setGroups(sorted);
-      if (sorted.length > 0) setOpenYear(sorted[0].year);
+      setOpenYear(focusYear && map[focusYear] ? focusYear : (sorted.length > 0 ? sorted[0].year : null));
       setLoading(false);
     });
-  }, [contactRecordId]);
+    return function() { alive = false; };
+  }, [contactRecordId, refreshKey]);
 
   return (
-    <div className="fu">
+    <div style={{ marginTop: 22, paddingTop: 18, borderTop: "1px solid var(--G2)" }}>
       {previewDoc && <PreviewModal doc={previewDoc} onClose={function(){ setPreviewDoc(null); }} />}
       {confirmDoc && <ConfirmModal
         title="Are You Sure?"
@@ -2123,11 +2352,10 @@ function cancelEdit() {
         html={successMsg.html}
         onClose={function(){ setSuccessMsg(null); }}
       />}
-      <button className="bck" onClick={onBack}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round"><path d="M19 12H5M12 5l-7 7 7 7"/></svg> BUK Money Tax</button>
-      <h3 style={{ fontSize: 19, fontWeight: 800, color: "#092727", marginBottom: 5 }}>My Submitted Documents</h3>
-      <p style={{ color: "var(--G4)", fontSize: 13, marginBottom: 18, lineHeight: 1.6 }}>Your uploaded documents organised by financial year.</p>
-      {loading && <div style={{ textAlign: "center", padding: "36px 0" }}><div className="sa" style={{ width: 34, height: 34, borderRadius: "50%", border: "3px solid var(--G1)", borderTopColor: "#092727", margin: "0 auto", display: "block" }} /></div>}
-      {!loading && groups.length === 0 && <div style={{ textAlign: "center", padding: "44px 0" }}><div style={{ fontSize: 40, marginBottom: 12 }}>📂</div><div style={{ fontWeight: 600, color: "var(--G6)" }}>No documents yet</div></div>}
+      <h4 style={{ fontSize: 16, fontWeight: 800, color: "#092727", marginBottom: 4 }}>Your Documents</h4>
+      <p style={{ color: "var(--G4)", fontSize: 13, marginBottom: 14, lineHeight: 1.6 }}>Documents you've submitted, organised by financial year.</p>
+      {loading && <div style={{ textAlign: "center", padding: "24px 0" }}><div className="sa" style={{ width: 28, height: 28, borderRadius: "50%", border: "3px solid var(--G1)", borderTopColor: "#092727", margin: "0 auto", display: "block" }} /></div>}
+      {!loading && groups.length === 0 && <div style={{ textAlign: "center", padding: "24px 0", fontWeight: 600, color: "var(--G6)", fontSize: 13 }}>No documents submitted yet</div>}
       {!loading && groups.map(function(g) {
         return (
           <div key={g.year} style={{ marginBottom: 12 }}>
@@ -2256,7 +2484,6 @@ function cancelEdit() {
           </div>
         );
       })}
-      <button className="bck" onClick={onBack} style={{ marginTop: 18 }}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round"><path d="M19 12H5M12 5l-7 7 7 7"/></svg> BUK Money Tax</button>
     </div>
   );
 }
